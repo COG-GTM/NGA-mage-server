@@ -368,8 +368,8 @@ function createLeanDocumentMapping(eventId: MageEventId): LeanDocumentMapping {
       },
       attachments: (doc.attachments || []).map(attachment => attachmentAttrsForDoc({
         ...attachment,
-        oriented: attachment.oriented ?? false,
-        processingRetryCount: attachment.processingRetryCount ?? 0,
+        oriented: attachment.oriented === undefined ? false : attachment.oriented,
+        processingRetryCount: attachment.processingRetryCount === undefined ? 0 : attachment.processingRetryCount,
         thumbnails: attachment.thumbnails || []
       } as legacy.AttachmentDocument)),
       deviceId: doc.deviceId?.toHexString(),
