@@ -1131,6 +1131,59 @@ describe('mongoose observation repository', function () {
           expect(found.attachments[0].thumbnails).to.deep.equal([])
         }
       })
+
+      it('returns the same attrs as a hydrated document for stored values that hydration casts or keeps', async function () {
+
+        const _id = new mongoose.Types.ObjectId()
+        const now = new Date()
+        await model.collection.insertOne({
+          _id,
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [ 40, 40 ] },
+          properties: { timestamp: now, forms: [] },
+          attachments: [ { observationFormId: new mongoose.Types.ObjectId(), fieldName: 'field3', name: 'noid.jpg', oriented: null, processingRetryCount: null } ],
+          important: { timestamp: '2026-07-03T00:00:00.000Z', description: 'stored as a string' },
+          createdAt: '2026-07-02T00:00:00.000Z',
+          lastModified: now.getTime()
+        })
+        const result = await repo.find({ where: { ids: [ _id.toHexString() ] } })
+        const hydrated = repo.entityForDocument((await model.findById(_id))!)
+
+        expect(result.type).to.equal('all')
+        if (result.type === 'all') {
+          const found = result.observations[0] as ObservationAttrs
+          expect(found.attachments[0].id).to.match(/^[0-9a-f]{24}$/)
+          expect({ ...found, attachments: found.attachments.map(x => ({ ...x, id: '' })) })
+            .to.deep.equal({ ...hydrated, attachments: hydrated.attachments.map(x => ({ ...x, id: '' })) })
+          expect(found.createdAt).to.be.instanceOf(Date)
+          expect(found.important?.timestamp).to.be.instanceOf(Date)
+          expect(found.attachments[0]).to.include({ oriented: null, processingRetryCount: null })
+        }
+      })
+
+      it('omits an important flag that only names a user that no longer exists when populateUserNames is true', async function () {
+
+        const _id = new mongoose.Types.ObjectId()
+        const now = new Date()
+        await model.collection.insertOne({
+          _id,
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [ 40, 40 ] },
+          properties: { timestamp: now, forms: [] },
+          important: { userId: new mongoose.Types.ObjectId() },
+          createdAt: now,
+          lastModified: now
+        })
+        const populated = await repo.find({ where: { ids: [ _id.toHexString() ] }, populateUserNames: true })
+        const unpopulated = await repo.find({ where: { ids: [ _id.toHexString() ] } })
+
+        expect(populated.type).to.equal('all')
+        expect(unpopulated.type).to.equal('all')
+        if (populated.type === 'all' && unpopulated.type === 'all') {
+          expect(populated.observations[0].important).to.be.undefined
+          expect(unpopulated.observations[0].important?.userId).to.be.a('string')
+        }
+      })
     })
   })
 })
