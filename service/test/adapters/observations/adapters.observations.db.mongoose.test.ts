@@ -1088,6 +1088,49 @@ describe('mongoose observation repository', function () {
           expect((result.observations[0] as UsersExpandedObservationAttrs).user).to.be.undefined
         }
       })
+
+      it('keeps the user ids but does not expand users that no longer exist when populateUserNames is true', async function () {
+
+        await UserModel.deleteOne({ _id: userB._id })
+        const result = await repo.find({ where: { ids: [ obsB.id ] }, populateUserNames: true })
+
+        expect(result.type).to.equal('all')
+        if (result.type === 'all') {
+          const b = result.observations[0] as UsersExpandedObservationAttrs
+          expect(b.userId).to.equal(userB._id.toHexString())
+          expect(b.user).to.be.undefined
+          expect(b.important?.userId).to.equal(userB._id.toHexString())
+          expect((b.important as any)?.user).to.be.undefined
+        }
+      })
+
+      it('returns the same attrs as a hydrated document for a stored document missing defaulted keys', async function () {
+
+        const _id = new mongoose.Types.ObjectId()
+        const now = new Date()
+        await model.collection.insertOne({
+          _id,
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [ 40, 40 ] },
+          properties: { timestamp: now, forms: [] },
+          attachments: [ { _id: new mongoose.Types.ObjectId(), observationFormId: new mongoose.Types.ObjectId(), fieldName: 'field3', name: 'raw.jpg' } ],
+          createdAt: now,
+          lastModified: now
+        })
+        const result = await repo.find({ where: { ids: [ _id.toHexString() ] } })
+        const hydrated = repo.entityForDocument((await model.findById(_id))!)
+
+        expect(result.type).to.equal('all')
+        if (result.type === 'all') {
+          const found = result.observations[0] as ObservationAttrs
+          expect(found).to.deep.equal(hydrated)
+          expect(found.states).to.deep.equal([])
+          expect(found.favoriteUserIds).to.deep.equal([])
+          expect(found.important).to.be.undefined
+          expect(found.attachments[0]).to.include({ oriented: false, processingRetryCount: 0 })
+          expect(found.attachments[0].thumbnails).to.deep.equal([])
+        }
+      })
     })
   })
 })
