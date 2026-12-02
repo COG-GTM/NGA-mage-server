@@ -346,13 +346,18 @@ type LeanDocumentMapping = (doc: LeanObservationDocument, users: UserDisplayName
  * query result, applying the schema defaults a hydrated document would.
  * `users` holds the display names to expand when the caller asked for them.
  */
+/** Casts a stored date value the way a hydrated document's `Date` path would. */
+function dateOf<T>(value: T): T | Date {
+  return value === null || value === undefined || value instanceof Date ? value : new Date(value as any)
+}
+
 function createLeanDocumentMapping(eventId: MageEventId): LeanDocumentMapping {
   return (doc, users) => {
     const attrs: UsersExpandedObservationAttrs = {
       id: doc._id.toHexString(),
       eventId,
-      createdAt: doc.createdAt,
-      lastModified: doc.lastModified,
+      createdAt: dateOf(doc.createdAt),
+      lastModified: dateOf(doc.lastModified),
       type: doc.type,
       geometry: doc.geometry,
       bbox: doc.bbox,
@@ -391,7 +396,7 @@ function importantFlagAttrsForLeanDoc(doc: LeanObservationDocument, users: UserD
   const docImportant = doc.important
   if (docImportant?.userId || docImportant?.timestamp || docImportant?.description) {
     const important: ObservationImportantFlag & { user?: ObservationUserExpanded } = {
-      timestamp: docImportant.timestamp,
+      timestamp: dateOf(docImportant.timestamp),
       description: docImportant.description
     }
     if (docImportant.userId) {
