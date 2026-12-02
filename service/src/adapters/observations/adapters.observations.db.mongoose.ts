@@ -396,7 +396,9 @@ function createLeanDocumentMapping(eventId: MageEventId): LeanDocumentMapping {
 
 function importantFlagAttrsForLeanDoc(doc: LeanObservationDocument, users: UserDisplayNames | null): ObservationImportantFlag | undefined {
   const docImportant = doc.important
-  if (docImportant?.userId || docImportant?.timestamp || docImportant?.description) {
+  // populating a user that no longer exists leaves the flag without a user, as a hydrated document would
+  const userIdPresent = !!docImportant?.userId && (!users || users.has(docImportant.userId.toHexString()))
+  if (userIdPresent || docImportant?.timestamp || docImportant?.description) {
     const important: ObservationImportantFlag & { user?: ObservationUserExpanded } = {
       timestamp: dateOf(docImportant.timestamp),
       description: docImportant.description
