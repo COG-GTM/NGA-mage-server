@@ -373,6 +373,8 @@ function createLeanDocumentMapping(eventId: MageEventId): LeanDocumentMapping {
       },
       attachments: (doc.attachments || []).map(attachment => attachmentAttrsForDoc({
         ...attachment,
+        // a hydrated document assigns a new _id to a stored subdocument that has none
+        _id: attachment._id || new mongoose.Types.ObjectId(),
         oriented: attachment.oriented === undefined ? false : attachment.oriented,
         processingRetryCount: attachment.processingRetryCount === undefined ? 0 : attachment.processingRetryCount,
         thumbnails: attachment.thumbnails || []
