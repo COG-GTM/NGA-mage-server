@@ -16,11 +16,13 @@ export class MongooseObservationRepository extends BaseMongooseRepository<legacy
 
   readonly eventScope: MageEventId
   readonly idModel: ObservationIdModel
+  readonly entityForLeanDocument: LeanDocumentMapping
 
   constructor(eventDoc: Pick<MageEventModelInstance, 'id' | 'collectionName'>, readonly eventLookup: (eventId: MageEventId) => Promise<MageEvent | null>, readonly domainEvents: EventEmitter) {
     // TODO: do not bind to the default mongoose instance and connection
     super(legacy.observationModel(eventDoc), { docToEntity: createDocumentMapping(eventDoc.id) })
     this.eventScope = eventDoc.id
+    this.entityForLeanDocument = createLeanDocumentMapping(eventDoc.id)
     this.idModel = legacy.ObservationId
   }
 
@@ -90,23 +92,43 @@ export class MongooseObservationRepository extends BaseMongooseRepository<legacy
   ): Promise<FindObservationsResult<T>> {
     const filter = buildObservationFilter(spec.where)
     const sort = buildObservationSort(spec.orderBy)
-    const query = this.model.find(filter).sort(sort)
-    if (spec.populateUserNames) {
-      query
-        .populate({ path: 'userId', select: 'displayName' })
-        .populate({ path: 'important.userId', select: 'displayName' })
-    }
-    const mapDoc = (doc: mongoose.HydratedDocument<legacy.ObservationDocument>): T => {
-      const attrs = this.entityForDocument(doc) as UsersExpandedObservationAttrs
-      return mapper ? mapper(attrs) : attrs as T
+    const query = this.model.find(filter).sort(sort).lean<LeanObservationDocument[]>()
+    const mapDocs = async (docs: LeanObservationDocument[]): Promise<T[]> => {
+      const users = spec.populateUserNames ? await this.findUserDisplayNames(docs) : null
+      return docs.map(doc => {
+        const attrs = this.entityForLeanDocument(doc, users)
+        return mapper ? mapper(attrs) : attrs as T
+      })
     }
     if (spec.paging) {
       const counted = await pageQuery(query, spec.paging)
       const docs = await counted.query
-      return { type: 'paged', page: pageOf(docs.map(mapDoc), spec.paging, counted.totalCount) }
+      return { type: 'paged', page: pageOf(await mapDocs(docs), spec.paging, counted.totalCount) }
     }
     const docs = await query.exec()
-    return { type: 'all', observations: docs.map(mapDoc) }
+    return { type: 'all', observations: await mapDocs(docs) }
+  }
+
+  private async findUserDisplayNames(docs: LeanObservationDocument[]): Promise<UserDisplayNames> {
+    const userIds = new Map<string, mongoose.Types.ObjectId>()
+    for (const doc of docs) {
+      for (const userId of [ doc.userId, doc.important?.userId ]) {
+        if (userId) {
+          userIds.set(userId.toHexString(), userId)
+        }
+      }
+    }
+    const users = new Map<string, { displayName?: string }>()
+    if (userIds.size === 0) {
+      return users
+    }
+    const userDocs = await this.model.db.model('User')
+      .find({ _id: { $in: [ ...userIds.values() ] } }, { displayName: 1 })
+      .lean<{ _id: mongoose.Types.ObjectId, displayName?: string }[]>()
+    for (const userDoc of userDocs) {
+      users.set(userDoc._id.toHexString(), { displayName: userDoc.displayName })
+    }
+    return users
   }
 
   async findById(id: ObservationId): Promise<Observation | null> {
@@ -297,6 +319,100 @@ function createDocumentMapping(eventId: MageEventId): DocumentMapping<legacy.Obs
     }
     return attrs
   }
+}
+
+type UserDisplayNames = Map<string, { displayName?: string }>
+
+type LeanObservationDocument = {
+  _id: mongoose.Types.ObjectId
+  createdAt: Date
+  lastModified: Date
+  type: 'Feature'
+  geometry: any
+  bbox?: any
+  userId?: mongoose.Types.ObjectId | null
+  deviceId?: mongoose.Types.ObjectId | null
+  states?: { _id?: mongoose.Types.ObjectId, name: string, userId?: mongoose.Types.ObjectId | null }[]
+  properties: legacy.ObservationDocumentProperties
+  attachments?: (Omit<legacy.AttachmentDocument, 'thumbnails'> & { thumbnails?: legacy.ThumbnailDocument[] })[]
+  important?: { userId?: mongoose.Types.ObjectId | null, timestamp?: Date, description?: string }
+  favoriteUserIds?: mongoose.Types.ObjectId[]
+}
+
+type LeanDocumentMapping = (doc: LeanObservationDocument, users: UserDisplayNames | null) => UsersExpandedObservationAttrs
+
+/**
+ * Same result as {@link createDocumentMapping} for a lean (plain object)
+ * query result, applying the schema defaults a hydrated document would.
+ * `users` holds the display names to expand when the caller asked for them.
+ */
+/** Casts a stored date value the way a hydrated document's `Date` path would. */
+function dateOf<T>(value: T): T | Date {
+  return value === null || value === undefined || value instanceof Date ? value : new Date(value as any)
+}
+
+function createLeanDocumentMapping(eventId: MageEventId): LeanDocumentMapping {
+  return (doc, users) => {
+    const attrs: UsersExpandedObservationAttrs = {
+      id: doc._id.toHexString(),
+      eventId,
+      createdAt: dateOf(doc.createdAt),
+      lastModified: dateOf(doc.lastModified),
+      type: doc.type,
+      geometry: doc.geometry,
+      bbox: doc.bbox,
+      states: (doc.states || []).map(state => ({
+        // a hydrated document assigns a new _id to a stored state that has none
+        id: (state._id || new mongoose.Types.ObjectId()).toHexString(),
+        name: state.name,
+        userId: state.userId?.toHexString()
+      }) as ObservationState),
+      properties: {
+        ...doc.properties,
+        forms: doc.properties.forms.map(formEntryForDoc)
+      },
+      attachments: (doc.attachments || []).map(attachment => attachmentAttrsForDoc({
+        ...attachment,
+        // a hydrated document assigns a new _id to a stored subdocument that has none
+        _id: attachment._id || new mongoose.Types.ObjectId(),
+        oriented: attachment.oriented === undefined ? false : attachment.oriented,
+        processingRetryCount: attachment.processingRetryCount === undefined ? 0 : attachment.processingRetryCount,
+        thumbnails: attachment.thumbnails || []
+      } as legacy.AttachmentDocument)),
+      deviceId: doc.deviceId?.toHexString(),
+      important: importantFlagAttrsForLeanDoc(doc, users),
+      favoriteUserIds: (doc.favoriteUserIds || []).map(x => x.toHexString()),
+    }
+    if (doc.userId) {
+      attrs.userId = doc.userId.toHexString()
+      const user = users?.get(attrs.userId)
+      if (user) {
+        attrs.user = { id: attrs.userId, displayName: user.displayName } as ObservationUserExpanded
+      }
+    }
+    return attrs
+  }
+}
+
+function importantFlagAttrsForLeanDoc(doc: LeanObservationDocument, users: UserDisplayNames | null): ObservationImportantFlag | undefined {
+  const docImportant = doc.important
+  // populating a user that no longer exists leaves the flag without a user, as a hydrated document would
+  const userIdPresent = !!docImportant?.userId && (!users || users.has(docImportant.userId.toHexString()))
+  if (userIdPresent || docImportant?.timestamp || docImportant?.description) {
+    const important: ObservationImportantFlag & { user?: ObservationUserExpanded } = {
+      timestamp: dateOf(docImportant.timestamp),
+      description: docImportant.description
+    }
+    if (docImportant.userId) {
+      important.userId = docImportant.userId.toHexString()
+      const user = users?.get(important.userId)
+      if (user) {
+        important.user = { id: important.userId, displayName: user.displayName } as ObservationUserExpanded
+      }
+    }
+    return important
+  }
+  return undefined
 }
 
 function importantFlagAttrsForDoc(doc: legacy.ObservationDocument): ObservationImportantFlag | undefined {
